@@ -63,8 +63,49 @@
             <TextBlock x:Name="TxtCurrentPath" Text="/" VerticalAlignment="Center" Foreground="Blue"/>-->
         </StackPanel>
 
-        <!-- 3. 檔案列表 (DataGrid) -->
-        <DataGrid x:Name="DgFiles" Grid.Row="2" AutoGenerateColumns="False" IsReadOnly="True"
+        <!-- 3. 左側遠端資料夾樹 + 右側檔案列表 -->
+        <Grid Grid.Row="2">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="220" MinWidth="150"/>
+                <ColumnDefinition Width="5"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+
+            <!-- 左側：遠端資料夾樹狀結構 -->
+            <Border Grid.Column="0" Background="#FFFFFF" BorderBrush="#CCCCCC" BorderThickness="1" CornerRadius="2">
+                <DockPanel>
+                    <TextBlock DockPanel.Dock="Top"
+                               Text="📁 遠端資料夾"
+                               FontWeight="Bold"
+                               Padding="8,6"
+                               Background="#EFEFEF"/>
+                    <TreeView x:Name="TvFolders"
+                              BorderThickness="0"
+                              SelectedItemChanged="TvFolders_SelectedItemChanged">
+                        <TreeView.ItemTemplate>
+                            <HierarchicalDataTemplate DataType="{x:Type local:FolderNodeViewModel}"
+                                                    ItemsSource="{Binding Children}">
+                                <StackPanel Orientation="Horizontal" Margin="1">
+                                    <TextBlock Text="📁 " VerticalAlignment="Center"/>
+                                    <TextBlock Text="{Binding Name}" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </HierarchicalDataTemplate>
+                        </TreeView.ItemTemplate>
+                    </TreeView>
+                </DockPanel>
+            </Border>
+
+            <!-- 可拖曳分隔線 -->
+            <GridSplitter Grid.Column="1"
+                          Width="5"
+                          HorizontalAlignment="Stretch"
+                          Background="Transparent"
+                          ShowsPreview="True"/>
+
+            <!-- 右側：原本的檔案列表 (DataGrid) -->
+
+            <!-- 3. 檔案列表 (DataGrid) -->
+            <DataGrid x:Name="DgFiles" Grid.Column="2" AutoGenerateColumns="False" IsReadOnly="True"
                   MouseDoubleClick="DgFiles_MouseDoubleClick" SelectionMode="Single"
                   AllowDrop="True" PreviewDragOver="DgFiles_DragOver" Drop="DgFiles_Drop"
                   RowBackground="#FFFFFF" AlternatingRowBackground="#F9F9F9"
@@ -72,11 +113,11 @@
                   >
             <DataGrid.Columns>
                 <DataGridTextColumn Header="名稱" Binding="{Binding Name}" Width="2*"/>
-                <DataGridTextColumn Header="類型" Binding="{Binding TypeDisplay}" Width="100"/>
-                <DataGridTextColumn Header="大小 (Bytes)" Binding="{Binding ContentLength}" Width="120"/>
-                <DataGridTextColumn Header="修改時間" Binding="{Binding LastModified}" Width="180"/>
+                <DataGridTextColumn Header="類型" Binding="{Binding TypeDisplay}" Width="70"/>
+                <DataGridTextColumn Header="大小 (Bytes)" Binding="{Binding ContentLength}" Width="100"/>
+                <DataGridTextColumn Header="修改時間" Binding="{Binding LastModified}" Width="120"/>
                 <!--<DataGridTextColumn Header="修改時間" Binding="{Binding LastModified, StringFormat={}{0:yyyy/MM/dd HH:mm:ss}}" Width="180"/>-->
-                <DataGridTemplateColumn Header="操作" Width="100">
+                <DataGridTemplateColumn Header="操作" Width="40">
                     <DataGridTemplateColumn.CellTemplate>
                         <DataTemplate>
                             <!--<Button Content="下載" Click="BtnDownloadItem_Click" 
@@ -87,8 +128,9 @@
                 </DataGridTemplateColumn>
             </DataGrid.Columns>
         </DataGrid>
+    </Grid>
 
-        <!-- 4. 底部狀態列 -->
+    <!-- 4. 底部狀態列 -->
         <StatusBar Grid.Row="3" Margin="0,10,0,0">
             <StatusBarItem>
                 <TextBlock x:Name="TxtStatus" Text="準備就緒"/>
