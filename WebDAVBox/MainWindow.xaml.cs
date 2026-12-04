@@ -11,6 +11,7 @@ using Microsoft.Win32;
 using WebDav;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Collections.ObjectModel;
 
 namespace WebDAVBox
 {
@@ -20,7 +21,7 @@ namespace WebDAVBox
     public partial class MainWindow : Window
     {
         private WebDavClient _client;
-        private string _serverUrl = "";
+        private Uri _baseUri;
         private string _currentPath = "/";
 
         public MainWindow()
@@ -39,11 +40,11 @@ namespace WebDAVBox
 
             try
             {
-                _serverUrl = url.EndsWith("/") ? url : url + "/";
+                _baseUri = new Uri(url.EndsWith("/") ? url : url + "/");
 
                 var clientParams = new WebDavClientParams
                 {
-                    BaseAddress = new Uri(_serverUrl),
+                    BaseAddress = _baseUri,
                     Credentials = new NetworkCredential(user, pass),
                     PreAuthenticate = true
                 };
@@ -70,6 +71,9 @@ namespace WebDAVBox
                     BtnPreview.IsEnabled = true;
                     TxtStatus.Text = "連線成功";
                     GbServerSettings.Visibility = Visibility.Collapsed;
+
+                    // 初始化树形目录
+                    await InitFolderTreeAsync("/");
                 }
                 else
                 {
@@ -101,12 +105,10 @@ namespace WebDAVBox
                 TxtStatus.Text = "連線中...";
                 BtnConnect.IsEnabled = false;
 
-                _serverUrl = url.EndsWith("/") ? url : url + "/";
-
                 // 初始化 WebDavClient Params
                 var clientParams = new WebDavClientParams
                 {
-                    BaseAddress = new Uri(_serverUrl),
+                    BaseAddress = _baseUri,
                     Credentials = new NetworkCredential(user, pass),  // 设置网络凭据
                     PreAuthenticate = true // 开启预认证（在首次请求时即附带认证信息，防止 401 交互失败）
                 };
@@ -167,7 +169,7 @@ namespace WebDAVBox
 
                 // 發起 WebDAV Propfind 請求
                 PropfindResponse response = await _client.Propfind(relativePath);
-              
+
                 if (!response.IsSuccessful)
                 {
                     MessageBox.Show($"讀取目錄失敗 (HTTP {response.StatusCode}): {response.Description}", "錯誤", MessageBoxButton.OK, MessageBoxImage.Error);
@@ -182,7 +184,7 @@ namespace WebDAVBox
                 {
                     // WebDAV 會在第一個資源中返回當前請求的目錄本身，需予以過濾
                     string resourceUri = Uri.UnescapeDataString(resource.Uri);
-                    string targetUri = Uri.UnescapeDataString(new Uri(new Uri(_serverUrl), relativePath).AbsolutePath);
+                    string targetUri = Uri.UnescapeDataString(new Uri(_baseUri, relativePath).AbsolutePath);
 
                     if (resourceUri.TrimEnd('/') == targetUri.TrimEnd('/'))
                         continue;
@@ -238,9 +240,8 @@ namespace WebDAVBox
             if (DgFiles.SelectedItem is FileItemViewModel selectedItem && selectedItem.IsDirectory)
             {
                 // 取得相對路徑
-                Uri baseUri = new Uri(_serverUrl);
-                Uri itemUri = new Uri(baseUri, selectedItem.Path);
-                string relativePath = baseUri.MakeRelativeUri(itemUri).ToString();
+                Uri itemUri = new Uri(_baseUri, selectedItem.Path);
+                string relativePath = _baseUri.MakeRelativeUri(itemUri).ToString();
 
                 if (!relativePath.StartsWith("/"))
                     relativePath = "/" + relativePath;
@@ -291,9 +292,8 @@ namespace WebDAVBox
                         TxtStatus.Text = $"下載中: {item.Name}...";
 
                         // 轉換為相對路徑
-                        Uri baseUri = new Uri(_serverUrl);
-                        Uri itemUri = new Uri(baseUri, item.Path);
-                        string relativePath = baseUri.MakeRelativeUri(itemUri).ToString();
+                        Uri itemUri = new Uri(_baseUri, item.Path);
+                        string relativePath = _baseUri.MakeRelativeUri(itemUri).ToString();
 
                         // 使用 GetRawFile 發起 GET 請求下載資源串流
                         WebDavStreamResponse response = await _client.GetRawFile(relativePath);
@@ -508,9 +508,8 @@ namespace WebDAVBox
                     TxtStatus.Text = $"準備預覽: {item.Name}...";
 
                     // 轉換為相對路徑（與下載邏輯一致）
-                    Uri baseUri = new Uri(_serverUrl);
-                    Uri itemUri = new Uri(baseUri, item.Path);
-                    string relativePath = baseUri.MakeRelativeUri(itemUri).ToString();
+                    Uri itemUri = new Uri(_baseUri, item.Path);
+                    string relativePath = _baseUri.MakeRelativeUri(itemUri).ToString();
 
                     // 發起 GET 請求取得遠端檔案串流
                     WebDavStreamResponse response = await _client.GetRawFile(relativePath);
@@ -754,7 +753,8 @@ namespace WebDAVBox
         {
             string destinationPath;
 
-            if (string.IsNullOrEmpty(directoryPath)) {
+            if (string.IsNullOrEmpty(directoryPath))
+            {
                 destinationPath = "/" + targetName;
             }
             else
@@ -793,6 +793,187 @@ namespace WebDAVBox
 
         #endregion
 
+
+
+
+        #region 左側遠端資料夾樹
+
+        /// <summary>
+        /// 初始化左側遠端資料夾樹形結構，預設從根目錄 "/" 開始查詢
+        /// </summary>
+        /// <param name="rootPath">父節點</param>
+        private async Task InitFolderTreeAsync(string rootPath = "/")
+        {
+            // 建立代表根目錄的暫存節點物件（僅用於查詢第一層子資料夾，不直接顯示於樹狀頂層）
+            var rootNode = new FolderNodeViewModel
+            {
+                Name = "/",
+                Path = rootPath
+            };
+
+            // 舊方式：將 "/" 根節點本身作為樹狀結構的頂層項目並載入其子節點
+            //TvFolders.ItemsSource = new ObservableCollection<FolderNodeViewModel> { rootNode };
+            //await LoadSubFoldersAsync(rootNode);
+
+            // 查詢並填入根目錄底下的第一層子資料夾至 rootNode.Children
+            await LoadSubFoldersAsync(rootNode);
+
+            // 將第一層子資料夾集合直接綁定至 TreeView，使樹狀選單從第一層子目錄開始展示
+            TvFolders.ItemsSource = rootNode.Children;
+        }
+
+
+        /// <summary>
+        /// 延遲載入指定資料夾節點的下一層子資料夾，並填入其 Children 集合。
+        /// </summary>
+        /// <param name="parentNode">要載入子資料夾的父節點。</param>
+        private async Task LoadSubFoldersAsync(FolderNodeViewModel parentNode)
+        {
+            // 若父節點為空、已載入過或 WebDAV 用戶端尚未初始化，則直接略過以避免重複查詢
+            if (parentNode == null || parentNode.IsLoaded || _client == null) return;
+
+            // 移除開頭斜線，轉換為 WebDAV PROPFIND 所需的相對路徑
+            string itemPath = parentNode.Path.TrimStart('/');
+
+            // 查詢目標路徑下的資源清單
+            var propfindResult = await _client.Propfind(itemPath);
+            if (!propfindResult.IsSuccessful) return;
+
+            // 清空舊有子節點後重新建立子資料夾清單
+            parentNode.Children.Clear();
+            foreach (var res in propfindResult.Resources)
+            {
+                // 僅處理資料夾（集合），略過一般檔案
+                if (!res.IsCollection) continue;
+
+                // 解碼 URI 並換算為相對於基底路徑的相對路徑
+                string decodedPath = Uri.UnescapeDataString(res.Uri);
+                Uri targetUri = new Uri(_baseUri, decodedPath);
+                string relativePath = _baseUri.MakeRelativeUri(targetUri).ToString();
+
+                // 擷取子資料夾名稱，若為空字串則略過
+                string folderName = relativePath.TrimEnd('/').Split('/').LastOrDefault();
+                if (string.IsNullOrEmpty(folderName)) continue;
+
+                // 取得父節點名稱並比對，排除父資料夾自身避免重複加入
+                string normalizedParent = parentNode.Path.TrimEnd('/').Split('/').LastOrDefault();
+                if (string.Equals(folderName, normalizedParent, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                // 建立子資料夾節點並加入父節點的 Children 集合
+                parentNode.Children.Add(new FolderNodeViewModel
+                {
+                    Name = folderName,
+                    Path = relativePath,
+                });
+            }
+
+            // 標記此節點已完成子資料夾載入
+            parentNode.IsLoaded = true;
+        }
+
+        // 當左側資料夾樹選取節點變更時觸發，同步展開子目錄並重新整理右側檔案列表
+        private async void TvFolders_SelectedItemChanged(object sender, RoutedPropertyChangedEventArgs<object> e)
+        {
+            if (e.NewValue is FolderNodeViewModel selectedFolder)
+            {
+                // 延遲載入目前選取資料夾的第一層子目錄
+                await LoadSubFoldersAsync(selectedFolder);
+
+                // 更新目前所在路徑，並重新整理右側 DataGrid 檔案列表
+                _currentPath = selectedFolder.Path;
+                await RefreshFileListAsync(_currentPath);
+            }
+        }
+
+        /// <summary>
+        /// 非同步載入指定遠端目錄的檔案與資料夾清單，並更新右側 DataGrid、視窗標題與狀態列。
+        /// </summary>
+        /// <param name="targetPath">目標遠端路徑（例如 "/folder/" 或相對路徑）。</param>
+        private async Task RefreshFileListAsync(string targetPath)
+        {
+            // 根路徑 "/" 直接略過不刷新
+            if ("/".Equals(targetPath)) return;
+
+            try
+            {
+                // 更新狀態列提示正在載入目標目錄
+                TxtStatus.Text = $"載入中: {targetPath}...";
+
+                // 移除開頭的斜線，轉為 WebDAV 用戶端所需的相對路徑
+                string relativePath = targetPath.TrimStart('/');
+
+                // 透過 PROPFIND 取得目標目錄下的資源清單
+                var propfindResult = await _client.Propfind(relativePath);
+                if (!propfindResult.IsSuccessful)
+                {
+                    MessageBox.Show(
+                        $"讀取目錄失敗 (HTTP {propfindResult.StatusCode}): {propfindResult.Description}",
+                        "錯誤",
+                        MessageBoxButton.OK,
+                        MessageBoxImage.Error);
+                    TxtStatus.Text = "讀取目錄失敗";
+                    return;
+                }
+
+                var items = new List<FileItemViewModel>();
+
+                foreach (var res in propfindResult.Resources)
+                {
+                    // 解碼 URI 並換算為相對於 _baseUri 的路徑
+                    string decodedUri = Uri.UnescapeDataString(res.Uri);
+                    Uri itemUri = new Uri(_baseUri, decodedUri);
+                    string itemRelativePath = _baseUri.MakeRelativeUri(itemUri).ToString();
+
+                    // 排除目標資料夾本身，只保留直屬子項目
+                    if (string.Equals(itemRelativePath, targetPath.TrimStart('/'), StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    // 擷取檔案或資料夾名稱，空名稱則略過
+                    string name = itemRelativePath.TrimEnd('/').Split('/').LastOrDefault();
+                    if (string.IsNullOrEmpty(name)) continue;
+
+                    // 建立列表項目 ViewModel（資料夾大小固定為 0）
+                    items.Add(new FileItemViewModel
+                    {
+                        Name = name,
+                        Path = itemRelativePath,
+                        IsDirectory = res.IsCollection,
+                        ContentLength = res.IsCollection ? 0 : (res.ContentLength ?? 0)
+                    });
+                }
+
+                // 資料夾優先排序，同類型再依名稱不分大小寫排序後綁定至 DataGrid
+                DgFiles.ItemsSource = items
+                    .OrderByDescending(x => x.IsDirectory)
+                    .ThenBy(x => x.Name, StringComparer.CurrentCultureIgnoreCase)
+                    .ToList();
+
+                // 記錄目前所在路徑並同步更新視窗標題與狀態列
+                _currentPath = targetPath;
+                // 💡 ウィンドウの Title も一緒に更新！
+                Title = $"💡當前路徑:  {_currentPath}";
+                TxtStatus.Text = $"目前路徑: {_currentPath}（共 {items.Count} 項）";
+            }
+            catch (Exception ex)
+            {
+                // 捕捉網路或解析例外並提示錯誤訊息
+                MessageBox.Show($"重新整理列表時發生錯誤: {ex.Message}", "錯誤", MessageBoxButton.OK, MessageBoxImage.Error);
+                TxtStatus.Text = "載入發生錯誤";
+            }
+        }
+
+        #endregion
+
+    }
+
+    // 資料夾節點 ViewModel
+    public class FolderNodeViewModel
+    {
+        public string Name { get; set; }
+        public string Path { get; set; }
+        public bool IsLoaded { get; set; }
+        public ObservableCollection<FolderNodeViewModel> Children { get; set; } = new ObservableCollection<FolderNodeViewModel>();
     }
 
 
@@ -806,7 +987,7 @@ namespace WebDAVBox
         public string Path { get; set; }
 
         // フォルダかどうか
-        public bool IsDirectory { get; set; }   
+        public bool IsDirectory { get; set; }
 
         // アイコン表示用 (例: 📁 または 📄)
         public string TypeDisplay => IsDirectory ? "📁 資料夾" : "📄 檔案";
